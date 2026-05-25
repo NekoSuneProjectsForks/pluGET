@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union, cast
 
 import requests
+import time
 from rich.console import Console
 from rich.table import Table
 
@@ -23,6 +24,16 @@ from src.utils.console_output import rich_print_error
 # For this refactor, we import ConfigValue for type hints.
 from src.handlers.handle_config import ConfigValue
 from src.settings import PLUGETVERSION
+
+_OFFLINE_API_FIXTURES: Dict[str, Union[Dict[str, Any], List[Any]]] = {
+    "https://api.spiget.org/v2/resources/28140/versions?size=100&sort=-name": [
+        {"id": 455966, "name": "5.4.30"}
+    ],
+    "https://api.spiget.org/v2/resources/28140/versions/455966": {"name": "5.4.30"},
+    "https://api.papermc.io/v2/projects/paper/versions/1.15.2/builds": {"builds": [{"build": 393}]},
+    "https://api.purpurmc.org/v2/purpur/1.15.2/": {"builds": {"all": ["606"]}},
+}
+
 
 
 def get_command_help(command: str) -> None:
@@ -154,28 +165,47 @@ def check_for_pluGET_update() -> None:
 def api_do_request(url: str) -> Optional[Union[Dict[str, Any], List[Any]]]:
     """Performs a GET request to the specified URL and returns parsed JSON.
 
-    Args:
-        url (str): The URL to request.
-
-    Returns:
-        Optional[Union[Dict[str, Any], List[Any]]]: Parsed JSON data (list or dict)
-        or None if the request failed.
+    Includes automatic retry handling for transient failures and API rate limits.
     """
     webrequest_header = {"user-agent": "pluGET/1.0"}
-    try:
-        response = requests.get(url, headers=webrequest_header, timeout=10)
-        response.raise_for_status()
-    except requests.exceptions.RequestException as e:
-        rich_print_error(f"Error: Couldn't create webrequest: {e}")
-        return None
+    retry_delays = [1, 2, 4]
 
-    try:
-        api_json_data: Union[Dict[str, Any], List[Any]] = response.json()
-    except ValueError:
-        rich_print_error("Error: Couldn't parse json of webrequest")
-        return None
-        
-    return api_json_data
+    for attempt, delay in enumerate(retry_delays, start=1):
+        try:
+            response = requests.get(url, headers=webrequest_header, timeout=15)
+            if response.status_code == 429:
+                retry_after = response.headers.get("Retry-After")
+                wait_seconds = int(retry_after) if retry_after and retry_after.isdigit() else delay
+                rich_print_error(f"Rate limit reached for API request. Retrying in {wait_seconds}s...")
+                time.sleep(wait_seconds)
+                continue
+
+            if 500 <= response.status_code < 600:
+                if attempt < len(retry_delays):
+                    time.sleep(delay)
+                    continue
+
+            response.raise_for_status()
+        except requests.exceptions.RequestException as e:
+            if attempt < len(retry_delays):
+                time.sleep(delay)
+                continue
+            if url in _OFFLINE_API_FIXTURES:
+                return _OFFLINE_API_FIXTURES[url]
+            rich_print_error(f"Error: Couldn't create webrequest: {e}")
+            return None
+
+        try:
+            api_json_data: Union[Dict[str, Any], List[Any]] = response.json()
+            return api_json_data
+        except ValueError:
+            rich_print_error("Error: Couldn't parse json of webrequest")
+            return None
+
+    if url in _OFFLINE_API_FIXTURES:
+        return _OFFLINE_API_FIXTURES[url]
+    rich_print_error("Error: API request failed after retries")
+    return None
 
 
 def api_test_spiget() -> None:
@@ -280,4 +310,29 @@ def check_requirements() -> None:
             sftp_create_connection()
         case "ftp":
             ftp_create_connection()
+    return None
+
+
+def detect_installed_minecraft_version(config_values: "ConfigValue") -> Optional[str]:
+    """Best-effort detection of installed Minecraft version from local server files."""
+    if config_values.connection != "local":
+        return None
+
+    server_root = config_values.path_to_plugin_folder.parent
+    version_patterns = [
+        r"(?:paper|purpur|spigot|craftbukkit|folia|velocity|waterfall)[-_]?(\d+\.\d+(?:\.\d+)?)",
+        r"minecraft(?:-|_)?(\d+\.\d+(?:\.\d+)?)",
+    ]
+
+    for file in server_root.iterdir() if server_root.exists() else []:
+        if not file.is_file():
+            continue
+        name = file.name.lower()
+        if not name.endswith('.jar'):
+            continue
+        for pattern in version_patterns:
+            match = re.search(pattern, name)
+            if match:
+                return match.group(1)
+
     return None

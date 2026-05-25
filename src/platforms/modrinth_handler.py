@@ -5,7 +5,7 @@ Handles Modrinth plugin checking, downloading and updating
 import re
 from pathlib import Path
 
-from src.utils.utilities import api_do_request, create_temp_plugin_folder, remove_temp_plugin_folder
+from src.utils.utilities import api_do_request, create_temp_plugin_folder, remove_temp_plugin_folder, detect_installed_minecraft_version
 from src.utils.console_output import rich_print_error
 from src.plugin.plugin_downloader import get_download_path
 from src.handlers.handle_config import config_value
@@ -31,7 +31,7 @@ def get_modrinth_project_info(project_id: str) -> dict:
     return project_data
 
 
-def get_modrinth_versions(project_id: str, featured_only: bool = False, version_type: str = None) -> list:
+def get_modrinth_versions(project_id: str, featured_only: bool = False, version_type: str = None, minecraft_version: str = None) -> list:
     """
     Gets available versions for a Modrinth project
     
@@ -48,6 +48,9 @@ def get_modrinth_versions(project_id: str, featured_only: bool = False, version_
     
     if featured_only:
         params.append("featured=true")
+
+    if minecraft_version:
+        params.append(f"game_versions=[%22{minecraft_version}%22]")
     
     if version_type:
         params.append(f"version_type={version_type}")
@@ -67,7 +70,7 @@ def get_modrinth_versions(project_id: str, featured_only: bool = False, version_
     return versions_data
 
 
-def get_modrinth_plugin_version(project_id: str, featured_only: bool = False, version_type: str = None) -> str:
+def get_modrinth_plugin_version(project_id: str, featured_only: bool = False, version_type: str = None, minecraft_version: str = None) -> str:
     """
     Gets the latest plugin version from Modrinth
     
@@ -76,7 +79,7 @@ def get_modrinth_plugin_version(project_id: str, featured_only: bool = False, ve
     :param version_type: Filter by version type (release, beta, alpha)
     :returns: Latest version string or None if failed
     """
-    versions = get_modrinth_versions(project_id, featured_only, version_type)
+    versions = get_modrinth_versions(project_id, featured_only, version_type, minecraft_version)
     if not versions:
         return None
     
@@ -85,7 +88,7 @@ def get_modrinth_plugin_version(project_id: str, featured_only: bool = False, ve
     return latest_version.get("version_number", "")
 
 
-def get_modrinth_download_url(project_id: str, featured_only: bool = False, version_type: str = None) -> tuple:
+def get_modrinth_download_url(project_id: str, featured_only: bool = False, version_type: str = None, minecraft_version: str = None) -> tuple:
     """
     Gets the download URL for the latest Modrinth version
     
@@ -94,7 +97,7 @@ def get_modrinth_download_url(project_id: str, featured_only: bool = False, vers
     :param version_type: Filter by version type (release, beta, alpha)
     :returns: Tuple of (download_url, filename) or (None, None) if failed
     """
-    versions = get_modrinth_versions(project_id, featured_only, version_type)
+    versions = get_modrinth_versions(project_id, featured_only, version_type, minecraft_version)
     if not versions:
         return None, None
     
@@ -128,7 +131,8 @@ def download_modrinth_plugin(project_id: str, featured_only: bool = False, versi
     :returns: None
     """
     config_values = config_value()
-    download_url, filename = get_modrinth_download_url(project_id, featured_only, version_type)
+    minecraft_version = detect_installed_minecraft_version(config_values)
+    download_url, filename = get_modrinth_download_url(project_id, featured_only, version_type, minecraft_version)
     
     if download_url is None:
         return None
@@ -140,7 +144,7 @@ def download_modrinth_plugin(project_id: str, featured_only: bool = False, versi
     else:
         plugin_name = project_info.get("title", project_id)
     
-    version = get_modrinth_plugin_version(project_id, featured_only, version_type)
+    version = get_modrinth_plugin_version(project_id, featured_only, version_type, minecraft_version)
     if version is None:
         version = "latest"
 

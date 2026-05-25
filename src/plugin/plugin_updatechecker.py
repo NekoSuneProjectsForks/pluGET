@@ -18,9 +18,10 @@ from src.handlers.handle_sftp import sftp_create_connection, sftp_download_file,
 from src.handlers.handle_ftp import ftp_create_connection, ftp_download_file, ftp_validate_file_attributes, ftp_list_all
 from src.plugin.plugin_downloader import get_specific_plugin_spiget, get_download_path
 from src.utils.console_output import rich_print_error
-from src.utils.utilities import api_do_request, create_temp_plugin_folder, remove_temp_plugin_folder
+from src.utils.utilities import api_do_request, create_temp_plugin_folder, remove_temp_plugin_folder, detect_installed_minecraft_version
 from src.platforms.github_handler import get_github_plugin_version, download_github_plugin
 from src.platforms.modrinth_handler import get_modrinth_plugin_version, download_modrinth_plugin, get_modrinth_project_from_plugin_hash
+from src.platforms.curseforge_handler import search_curseforge_plugin, get_curseforge_plugin_version
 
 
 class Plugin():
@@ -361,12 +362,14 @@ def check_update_available_installed_plugins(input_selected_object: str, config_
             if should_check_other_platforms:
                 # Try Modrinth first (has file hash lookup)
                 search_plugin_modrinth(plugin_file, plugin_file_name, plugin_file_version)
-                
-                # If still not found, try GitHub (limited matching)
+
+                # If still not found, try CurseForge then GitHub
                 try:
                     if plugin_file not in INSTALLEDPLUGINLIST[-1].plugin_file_name:
+                        search_plugin_curseforge(plugin_file, plugin_file_name, plugin_file_version)
                         search_plugin_github(plugin_file, plugin_file_name, plugin_file_version)
                 except IndexError:
+                    search_plugin_curseforge(plugin_file, plugin_file_name, plugin_file_version)
                     search_plugin_github(plugin_file, plugin_file_name, plugin_file_version)
 
         # plugin wasn't found and not added to global plugin list so add
@@ -524,13 +527,31 @@ def update_installed_plugins(input_selected_object : str="all", no_confirmation 
                             plugins_updated -= 1
                             continue
 
+                    case "curseforge":
+                        rich_print_error("CurseForge download is not configured yet (set CURSEFORGE_API_KEY + downloader implementation).")
+                        plugins_updated -= 1
+                        continue
+
                     case _:
                         rich_print_error(f"Error: Plugin repository '{plugin.plugin_repository}' wasn't recognized")
                         plugins_updated -= 1
                         continue
 
-                # don't delete files if they are downloaded to a seperate download path
-                if config_values.local_seperate_download_path == False:
+                # if separate download path is enabled, move newest download to plugin folder and clean older versions
+                if config_values.local_seperate_download_path:
+                    downloaded_candidates = sorted(Path(config_values.local_path_to_seperate_download_path).glob(f"{plugin.plugin_name}*.jar"), key=lambda p: p.stat().st_mtime)
+                    if downloaded_candidates:
+                        newest_download = downloaded_candidates[-1]
+                        destination = Path(config_values.path_to_plugin_folder) / newest_download.name
+                        newest_download.replace(destination)
+                        rich_console.print(f"    [not bold][bright_green]Moved updated plugin [cyan]→ [white]{destination.name}")
+
+                        for old_file in Path(config_values.path_to_plugin_folder).glob(f"{plugin.plugin_name}*.jar"):
+                            if old_file.name != destination.name:
+                                old_file.unlink(missing_ok=True)
+                    else:
+                        rich_print_error(f"Error: Couldn't find downloaded file for {plugin.plugin_name} in separate download path")
+                else:
                     try:
                         os.remove(Path(f"{plugin_path}/{plugin.plugin_file_name}"))
                         rich_console.print(
@@ -580,6 +601,11 @@ def update_installed_plugins(input_selected_object : str="all", no_confirmation 
                             rich_print_error(f"Modrinth Error: {err}")
                             plugins_updated -= 1
                             continue
+
+                    case "curseforge":
+                        rich_print_error("CurseForge download is not configured yet (set CURSEFORGE_API_KEY + downloader implementation).")
+                        plugins_updated -= 1
+                        continue
 
                     case _:
                         rich_print_error(f"Error: Plugin repository '{plugin.plugin_repository}' wasn't recognized")
@@ -740,7 +766,7 @@ def search_plugin_modrinth(plugin_file: str, plugin_file_name: str, plugin_file_
         
         if project_id:
             try:
-                plugin_latest_version = get_modrinth_plugin_version(project_id, featured_only=True)
+                plugin_latest_version = get_modrinth_plugin_version(project_id, featured_only=True, minecraft_version=detect_installed_minecraft_version(config_values))
                 if plugin_latest_version:
                     plugin_is_outdated = False
                     try:
@@ -783,7 +809,7 @@ def search_plugin_modrinth(plugin_file: str, plugin_file_name: str, plugin_file_
             
             project_id = plugin["project_id"]
             try:
-                plugin_latest_version = get_modrinth_plugin_version(project_id, featured_only=True)
+                plugin_latest_version = get_modrinth_plugin_version(project_id, featured_only=True, minecraft_version=detect_installed_minecraft_version(config_values))
                 if plugin_latest_version:
                     plugin_is_outdated = False
                     try:
@@ -862,4 +888,27 @@ def search_plugin_github(plugin_file: str, plugin_file_name: str, plugin_file_ve
             except Exception:
                 continue
     
+    return None
+
+
+def search_plugin_curseforge(plugin_file: str, plugin_file_name: str, plugin_file_version: str) -> str:
+    """Search CurseForge for installed plugin and add it to list if matched."""
+    results = search_curseforge_plugin(plugin_file_name)
+    if not results or not isinstance(results, dict):
+        return None
+    for mod in results.get("data", [])[:5]:
+        name = str(mod.get("name", "")).lower()
+        slug = str(mod.get("slug", "")).lower()
+        if plugin_file_name.lower() in name or plugin_file_name.lower() in slug or name in plugin_file_name.lower():
+            mod_id = mod.get("id")
+            latest_version = get_curseforge_plugin_version(mod_id)
+            if not latest_version:
+                continue
+            is_outdated = False
+            try:
+                is_outdated = compare_plugin_version(latest_version, plugin_file_version)
+            except Exception:
+                is_outdated = latest_version != plugin_file_version
+            Plugin.add_to_plugin_list(plugin_file, plugin_file_name, plugin_file_version, latest_version, is_outdated, "curseforge", [mod_id])
+            return str(mod_id)
     return None
